@@ -2,53 +2,36 @@
 
 Windows 系统托盘图标，实时监控 [Hindsight](https://github.com/nousresearch/hindsight) 记忆服务状态。
 
+![screenshot](https://img.shields.io/badge/platform-Windows-blue) ![python](https://img.shields.io/badge/python-3.11+-green)
+
 ## 功能
 
-- 🟢 **Hover 提示** — 鼠标悬停显示 API 版本、数据库状态、记忆库数量、记忆总数
-- 📋 **左键单击** — 弹出详情面板（服务信息 + 每个记忆库的详细统计）
-- ⚡ **右键菜单** — 查看详情 / 立即刷新 / 退出
-- 🔄 **自动轮询** — 每 30 秒检查一次 API 健康状态
+- 🟢 **托盘图标** — 绿色=在线 / 红色=离线 / 灰色=检查中
+- 🖱️ **鼠标悬停** — 显示 API 版本、数据库状态、记忆库数量、记忆总数
+- 📋 **左键单击** — 弹出详情面板（服务信息 + 各记忆库统计）
+- 🔄 **自动轮询** — 每 30 秒刷新一次（可配置）
+- 🚀 **开机自启** — 可选注册 Windows Scheduled Task
 
-## 状态图标
+## 截图
 
-| 图标 | 含义 |
-|------|------|
-| 🟢 绿色 | Hindsight API 在线 |
-| 🔴 红色 | 连接失败 |
-| ⚪ 灰色 | 检查中 |
-
-## 详情面板显示
-
-```
-服务信息
-├── API 版本
-├── 数据库连接状态
-├── 服务健康状态
-└── API 地址
-
-记忆库
-├── 📦 记忆库名称
-│   ├── 记忆数 (total_nodes)
-│   ├── 文档数 (total_documents)
-│   ├── 待处理操作 (pending_operations)
-│   └── 失败操作 (failed_operations)
-└── ...
-```
+| Hover | 详情面板 |
+|-------|---------|
+| ![hover](docs/hover.png) | ![detail](docs/detail.png) |
 
 ## 安装
 
 ```bash
-pip install pystray Pillow
-```
+# 1. 克隆仓库
+git clone https://github.com/prbbpr/hindsight-tray.git
+cd hindsight-tray
 
-## 配置
+# 2. 安装依赖
+pip install -r requirements.txt
 
-编辑脚本顶部的常量：
-
-```python
-API_URL = "http://192.168.2.152:9177"   # Hindsight API 地址
-BANK_ID = "hermes-global"                # 默认记忆库
-POLL_INTERVAL = 30                       # 轮询间隔（秒）
+# 3. 配置 API 地址
+#    编辑 hindsight-tray.py 顶部的常量：
+#    API_URL = "http://YOUR_NAS_IP:9177"
+#    BANK_ID = "hermes-global"
 ```
 
 ## 运行
@@ -57,22 +40,45 @@ POLL_INTERVAL = 30                       # 轮询间隔（秒）
 python hindsight-tray.py
 ```
 
-## 开机自启
+图标出现在系统托盘区（右下角），可能需要点 `^` 展开隐藏图标。
 
-创建 Windows Scheduled Task：
+## 开机自启（可选）
+
+以管理员权限运行 PowerShell：
 
 ```powershell
-schtasks /create /tn "Hindsight_Tray" /tr "pythonw C:\path\to\hindsight-tray.py" /sc onlogon /rl highest
+$action = New-ScheduledTaskAction -Execute "pythonw" -Argument "$env:USERPROFILE\hindsight-tray\hindsight-tray.py"
+$trigger = New-ScheduledTaskTrigger -AtLogOn
+$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
+Register-ScheduledTask -TaskName "Hindsight_Tray" -Action $action -Trigger $trigger -Settings $settings -Description "Hindsight Memory Tray Icon"
 ```
 
 ## API 端点
 
+程序调用以下 Hindsight REST API：
+
 | 信息 | 端点 |
 |------|------|
-| 健康检查 | `GET /health` |
-| 版本 | `GET /version` |
+| 服务状态 | `GET /health` |
+| API 版本 | `GET /version` |
 | 记忆库列表 | `GET /v1/default/banks` |
 | 记忆库统计 | `GET /v1/default/banks/{id}/stats` |
+
+## 配置
+
+修改 `hindsight-tray.py` 顶部常量：
+
+```python
+API_URL = "http://192.168.2.152:9177"   # Hindsight API 地址
+BANK_ID = "hermes-global"                # 默认记忆库 ID
+POLL_INTERVAL = 30                       # 轮询间隔（秒）
+```
+
+## 依赖
+
+- Python 3.11+
+- [pystray](https://github.com/moses-palmer/pystray) — 系统托盘
+- [Pillow](https://python-pillow.org/) — 图标绘制
 
 ## License
 
