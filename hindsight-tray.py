@@ -1,8 +1,9 @@
 """
-Hindsight Memory Tray Icon v3
+Hindsight Memory Tray Icon v4
 - Hover: 紧凑状态摘要（tooltip）
 - 左键单击: 弹出详情面板
 - 右键: 查看详情 / 刷新 / 退出
+- Fix: tkinter threading conflict (RuntimeError: main thread is not in main loop)
 """
 import threading
 import json
@@ -39,6 +40,7 @@ class HindsightTray:
         self.error_msg = ""
         self._stop = threading.Event()
         self._detail_win = None
+        self._detail_lock = threading.Lock()
 
         self.icon_green = make_icon("#22c55e")
         self.icon_red = make_icon("#ef4444")
@@ -50,15 +52,43 @@ class HindsightTray:
             "Hindsight - 检查中...",
             menu=self._build_menu(),
         )
-        self.icon.on_activate = self._show_detail
+        self.icon.on_activate = self._on_activate
 
     def _build_menu(self):
         return pystray.Menu(
-            pystray.MenuItem("查看详情", self._show_detail, default=True),
+            pystray.MenuItem("查看详情", self._on_menu_detail, default=True),
             pystray.MenuItem("立即刷新", self._manual_refresh),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("退出", self._quit),
         )
+
+    # ── 左键点击回调（pystray 线程） ──
+
+    def _on_activate(self, icon):
+        """pystray 调用，在非主线程。用 after() 调度到 tkinter 主线程。"""
+        self._request_show_detail()
+
+    def _on_menu_detail(self, icon=None, item=None):
+        """菜单回调，同样在 pystray 线程。"""
+        self._request_show_detail()
+
+    def _request_show_detail(self):
+        """线程安全：如果窗口已存在就置顶，否则创建新窗口。"""
+        with self._detail_lock:
+            if self._detail_win is not None:
+                try:
+                    # 调度到 tkinter 主线程
+                    self._detail_win.after(0, self._bring_to_front)
+                except Exception:
+                    self._detail_win = None
+            if self._detail_win is None:
+                threading.Thread(target=self._detail_window, daemon=True).start()
+
+    def _bring_to_front(self):
+        """在 tkinter 主线程中执行。"""
+        if self._detail_win and self._detail_win.winfo_exists():
+            self._detail_win.lift()
+            self._detail_win.focus_force()
 
     # ── API ──
 
@@ -108,7 +138,6 @@ class HindsightTray:
     def _update_icon(self):
         if self.status == "online":
             self.icon.icon = self.icon_green
-            # Tooltip: 紧凑摘要 (Windows 限制 ~127 字符)
             total = sum(b.get("fact_count", 0) for b in self.data["banks"])
             n_banks = len(self.data["banks"])
             db_ok = "✓" if self.data["database"] == "connected" else "✗"
@@ -126,18 +155,13 @@ class HindsightTray:
             self.icon.icon = self.icon_grey
             self.icon.title = "Hindsight ⏳ 检查中..."
 
-    # ── 详情面板 ──
-
-    def _show_detail(self, icon=None, item=None):
-        if self._detail_win and self._detail_win.winfo_exists():
-            self._detail_win.lift()
-            self._detail_win.focus_force()
-            return
-        threading.Thread(target=self._detail_window, daemon=True).start()
+    # ── 详情面板（在独立线程中运行 tkinter mainloop） ──
 
     def _detail_window(self):
         win = tk.Tk()
-        self._detail_win = win
+        with self._detail_lock:
+            self._detail_win = win
+
         win.title("Hindsight 记忆中枢")
         win.geometry("420x460")
         win.resizable(False, False)
@@ -150,13 +174,11 @@ class HindsightTray:
         V = {"bg": "#313244", "fg": "#a6e3a1", "font": ("Segoe UI", 10, "bold")}
         E = {"bg": "#313244", "fg": "#f38ba8", "font": ("Segoe UI", 10, "bold")}
 
-        # Header
         tk.Label(win, text="🧠 Hindsight 记忆中枢", **H).pack(pady=(15, 10))
 
         # --- 服务信息 ---
         svc = tk.Frame(win, bg="#313244", padx=12, pady=8)
         svc.pack(fill="x", padx=15, pady=(0, 8))
-
         tk.Label(svc, text="服务信息", bg="#313244", fg="#89b4fa",
                  font=("Segoe UI", 11, "bold")).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 5))
 
@@ -174,7 +196,6 @@ class HindsightTray:
         # --- 记忆库 ---
         banks = tk.Frame(win, bg="#313244", padx=12, pady=8)
         banks.pack(fill="x", padx=15, pady=(0, 8))
-
         tk.Label(banks, text="记忆库", bg="#313244", fg="#89b4fa",
                  font=("Segoe UI", 11, "bold")).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 5))
 
@@ -203,10 +224,8 @@ class HindsightTray:
         # --- 底部 ---
         bottom = tk.Frame(win, bg="#1e1e2e")
         bottom.pack(fill="x", padx=15, pady=(0, 10))
-
         tk.Label(bottom, text=f"上次刷新: {self.last_check or 'N/A'}",
                  bg="#1e1e2e", fg="#6c7086", font=("Segoe UI", 9)).pack(side="left")
-
         tk.Button(bottom, text="刷新", command=lambda: self._refresh_detail(win),
                   bg="#45475a", fg="#cdd6f4", font=("Segoe UI", 9), relief="flat",
                   padx=12, pady=3).pack(side="right", padx=(5, 0))
@@ -218,16 +237,18 @@ class HindsightTray:
         win.mainloop()
 
     def _on_detail_close(self, win):
-        self._detail_win = None
+        with self._detail_lock:
+            self._detail_win = None
         win.destroy()
 
     def _refresh_detail(self, win):
         self._check_status()
         self._update_icon()
         self.icon.menu = self._build_menu()
-        self._detail_win = None
+        with self._detail_lock:
+            self._detail_win = None
         win.destroy()
-        self._show_detail()
+        self._request_show_detail()
 
     # ── 轮询 ──
 
@@ -250,8 +271,12 @@ class HindsightTray:
 
     def _quit(self, icon=None, item=None):
         self._stop.set()
-        if self._detail_win and self._detail_win.winfo_exists():
-            self._detail_win.destroy()
+        with self._detail_lock:
+            if self._detail_win:
+                try:
+                    self._detail_win.after(0, self._detail_win.destroy)
+                except Exception:
+                    pass
         self.icon.stop()
 
     def run(self):
