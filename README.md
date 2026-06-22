@@ -14,9 +14,9 @@ Windows 系统托盘图标，实时监控 [Hindsight](https://github.com/nousres
 
 ## 截图
 
-| Hover | 详情面板 |
-|-------|---------|
-| ![hover](docs/hover.png) | ![detail](docs/detail.png) |
+| 托盘图标 | 详情面板 |
+|----------|---------|
+| ![tray](docs/tray.png) | ![detail](docs/detail.png) |
 
 ## 安装
 
