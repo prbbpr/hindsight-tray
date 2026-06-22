@@ -1,10 +1,12 @@
 """
-Hindsight Memory Tray Icon v4
-- Hover: 紧凑状态摘要（tooltip）
-- 左键单击: 弹出详情面板
+Hindsight Memory Tray Icon v5
+- 单实例锁定（重复启动自动退出）
+- Hover: 紧凑状态摘要
+- 左键单击: 详情面板
 - 右键: 查看详情 / 刷新 / 退出
-- Fix: tkinter threading conflict (RuntimeError: main thread is not in main loop)
 """
+import sys
+import os
 import threading
 import json
 import urllib.request
@@ -16,6 +18,32 @@ import pystray
 API_URL = "http://192.168.2.152:9177"
 BANK_ID = "hermes-global"
 POLL_INTERVAL = 30
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+ICO_PATH = os.path.join(SCRIPT_DIR, "hindsight.ico")
+
+# ── 单实例锁定 ──
+import msvcrt
+
+LOCK_FILE = os.path.join(SCRIPT_DIR, ".hindsight-tray.lock")
+
+
+def acquire_lock():
+    """Windows 文件锁，确保只有一个实例运行。"""
+    try:
+        f = open(LOCK_FILE, "w")
+        msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        return f
+    except (IOError, OSError):
+        return None
+
+
+def release_lock(f):
+    try:
+        msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+        f.close()
+        os.remove(LOCK_FILE)
+    except Exception:
+        pass
 
 
 def make_icon(color: str, size=64) -> Image.Image:
@@ -46,6 +74,10 @@ class HindsightTray:
         self.icon_red = make_icon("#ef4444")
         self.icon_grey = make_icon("#6b7280")
 
+        # 使用 ico 文件作为图标（如果存在）
+        if os.path.exists(ICO_PATH):
+            self.icon_green = Image.open(ICO_PATH)
+
         self.icon = pystray.Icon(
             "hindsight",
             self.icon_grey,
@@ -62,22 +94,16 @@ class HindsightTray:
             pystray.MenuItem("退出", self._quit),
         )
 
-    # ── 左键点击回调（pystray 线程） ──
-
     def _on_activate(self, icon):
-        """pystray 调用，在非主线程。用 after() 调度到 tkinter 主线程。"""
         self._request_show_detail()
 
     def _on_menu_detail(self, icon=None, item=None):
-        """菜单回调，同样在 pystray 线程。"""
         self._request_show_detail()
 
     def _request_show_detail(self):
-        """线程安全：如果窗口已存在就置顶，否则创建新窗口。"""
         with self._detail_lock:
             if self._detail_win is not None:
                 try:
-                    # 调度到 tkinter 主线程
                     self._detail_win.after(0, self._bring_to_front)
                 except Exception:
                     self._detail_win = None
@@ -85,7 +111,6 @@ class HindsightTray:
                 threading.Thread(target=self._detail_window, daemon=True).start()
 
     def _bring_to_front(self):
-        """在 tkinter 主线程中执行。"""
         if self._detail_win and self._detail_win.winfo_exists():
             self._detail_win.lift()
             self._detail_win.focus_force()
@@ -155,7 +180,7 @@ class HindsightTray:
             self.icon.icon = self.icon_grey
             self.icon.title = "Hindsight ⏳ 检查中..."
 
-    # ── 详情面板（在独立线程中运行 tkinter mainloop） ──
+    # ── 详情面板 ──
 
     def _detail_window(self):
         win = tk.Tk()
@@ -168,13 +193,16 @@ class HindsightTray:
         win.configure(bg="#1e1e2e")
         win.attributes("-topmost", True)
 
-        S = {"bg": "#1e1e2e", "fg": "#cdd6f4", "font": ("Segoe UI", 10)}
-        H = {"bg": "#1e1e2e", "fg": "#89b4fa", "font": ("Segoe UI", 14, "bold")}
+        # 设置窗口图标
+        if os.path.exists(ICO_PATH):
+            win.iconbitmap(ICO_PATH)
+
         L = {"bg": "#313244", "fg": "#cdd6f4", "font": ("Segoe UI", 10)}
         V = {"bg": "#313244", "fg": "#a6e3a1", "font": ("Segoe UI", 10, "bold")}
         E = {"bg": "#313244", "fg": "#f38ba8", "font": ("Segoe UI", 10, "bold")}
 
-        tk.Label(win, text="🧠 Hindsight 记忆中枢", **H).pack(pady=(15, 10))
+        tk.Label(win, text="🧠 Hindsight 记忆中枢",
+                 bg="#1e1e2e", fg="#89b4fa", font=("Segoe UI", 14, "bold")).pack(pady=(15, 10))
 
         # --- 服务信息 ---
         svc = tk.Frame(win, bg="#313244", padx=12, pady=8)
@@ -287,4 +315,12 @@ class HindsightTray:
 
 
 if __name__ == "__main__":
-    HindsightTray().run()
+    lock = acquire_lock()
+    if lock is None:
+        print("Hindsight Tray 已在运行中，退出。")
+        sys.exit(0)
+
+    try:
+        HindsightTray().run()
+    finally:
+        release_lock(lock)
